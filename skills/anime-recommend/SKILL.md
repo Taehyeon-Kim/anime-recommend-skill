@@ -9,12 +9,16 @@ description: 좋아한 작품에서 출발해 애니를 추천한다. 취향 →
 
 ## 보여주는 법
 
-`scripts/cards.py`가 단계별 컴포넌트를 만든다. AniList id만 넘기면 제목·평점·화수·볼 곳·포스터를 API에서 받아 HTML 조각으로 만든다.
+`scripts/cards.py`가 단계별 컴포넌트를 만든다. 작품 id만 넘기면 제목·평점·화수·볼 곳·포스터를 API에서 받아 HTML 조각으로 만든다. `--page`를 붙이면 완성된 HTML 문서가 된다.
 
 1. 채팅에 HTML을 띄울 수 있고 스크립트를 돌릴 수 있으면 컴포넌트로 보여준다. 띄우는 방법은 앱마다 다르다: [references/hosts.md](references/hosts.md).
 2. 아니면 아래 **글 카드**를 그대로 쓴다. 이미지가 보이는 곳이면 포스터 줄(`![](coverImage.large)`)을 넣는다.
 
-작품 정보는 기억으로 쓰지 않는다. 글 카드를 쓸 때도 AniList에서 확인한다: [references/anilist.md](references/anilist.md).
+작품 정보는 기억으로 쓰지 않는다. 처음 한 번 `python3 scripts/cards.py probe`로 쓸 수 있는 출처를 확인한다.
+
+- `use: anilist` → AniList id, [references/anilist.md](references/anilist.md)
+- `use: kitsu` → `kitsu:<id>`, [references/kitsu.md](references/kitsu.md) (AniList가 막힌 환경)
+- `use: none` → 브라우저가 있으면 anilist.co에서 확인하고, 없으면 기억으로 추천하되 평점·화수는 확인 못 했다고 밝힌다.
 
 ## ① 취향
 
@@ -34,7 +38,7 @@ description: 좋아한 작품에서 출발해 애니를 추천한다. 취향 →
 
 좋아한 작품을 AniList에서 찾아 공통 장르·상위 태그를 읽고, 서로 확실히 다른 방향 세 개를 정한다. C는 늘 "익숙한 감정, 낯선 장르". 사용자가 "바로", "알아서"라고 하면 이 단계 없이 `전부`로 간다.
 
-`python3 scripts/cards.py directions --reading "<취향 읽기 한 줄>" --dir "A|<방향>|<근거 작품>|<태그1>,<태그2>|<근거 작품 AniList id>" --dir "B|…" --dir "C|…"`
+`python3 scripts/cards.py directions --reading "<취향 읽기 한 줄>" --dir "A|<방향>|<근거 작품>|<태그1>,<태그2>|<근거 작품 id>" --dir "B|…" --dir "C|…"`
 
 ```text
 ① 취향 ─ ② 방향 ─ ③ 추천

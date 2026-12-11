@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Render one step of the anime-recommend flow as a self-contained HTML fragment.
 
-Facts (title, year, episodes, score, poster, streaming sites) come from AniList by id,
+Facts (title, year, episodes, score, poster, streaming sites) come from AniList or Kitsu by id,
 and posters are embedded as data: URIs so sandboxed chat surfaces can show them.
+An id is an AniList id (154587) or a Kitsu id with a prefix (kitsu:46474).
 
+  python3 cards.py probe                                     # which data source works here
   python3 cards.py taste                                     > taste.html
   python3 cards.py directions --reading "..." \\
       --dir "A|여정의 여운|프리렌|Travel,Iyashikei|154587" \\
@@ -11,7 +13,8 @@ and posters are embedded as data: URIs so sandboxed chat surfaces can show them.
   python3 cards.py picks --title "A 여정의 여운" \\
       --pick "A1|154587|장송의 프리렌|왜 한 줄" --pick ...    > picks-a.html
 
---page wraps the fragment in a full HTML document. Standard library only.
+--page wraps the fragment in a full HTML document; --out writes to a file.
+Both work before or after the step name. Standard library only.
 """
 import argparse
 import base64
@@ -19,13 +22,17 @@ import html
 import json
 import secrets
 import sys
+import urllib.error
+import urllib.parse
 import urllib.request
 
-API = "https://graphql.anilist.co"
-UA = {"User-Agent": "anime-recommend-skill", "Content-Type": "application/json", "Accept": "application/json"}
+ANILIST = "https://graphql.anilist.co"
+KITSU = "https://kitsu.io/api/edge/anime"
+UA = "anime-recommend-skill"
 QUERY = """query ($ids: [Int]) { Page(perPage: 50) { media(id_in: $ids, type: ANIME) {
   id title { romaji english } format episodes seasonYear averageScore genres
   coverImage { large color } externalLinks { site type } } } }"""
+FORMATS = {"MOVIE": "영화", "movie": "영화", "special": "스페셜", "SPECIAL": "스페셜", "music": "MV", "MUSIC": "MV"}
 
 CSS = """
 #{id}{--bg:var(--card,var(--background,#14151b));--in:var(--background,#191b22);--soft:var(--muted,#1c1e26);--line:var(--border,#2a2c37);--ink:var(--foreground,#f3f3f6);--mute:var(--muted-foreground,#9b9daa);--acc:var(--primary,#9aa6ff);background:var(--bg);color:var(--ink);
@@ -69,18 +76,107 @@ def steps(active: int) -> str:
     return '<div class="st">' + " ─ ".join(parts) + "</div>"
 
 
-def fetch(ids):
-    body = json.dumps({"query": QUERY, "variables": {"ids": ids}}).encode()
-    with urllib.request.urlopen(urllib.request.Request(API, data=body, headers=UA), timeout=30) as r:
-        media = json.load(r)["data"]["Page"]["media"]
-    return {m["id"]: m for m in media}
+def http_json(url, body=None, accept="application/json", timeout=30):
+    headers = {"User-Agent": UA, "Accept": accept}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        body = json.dumps(body).encode()
+    with urllib.request.urlopen(urllib.request.Request(url, data=body, headers=headers), timeout=timeout) as r:
+        return json.load(r)
+
+
+def parse_ref(ref: str):
+    """'154587' / 'anilist:154587' -> ('anilist', '154587'); 'kitsu:46474' -> ('kitsu', '46474')."""
+    src, _, rid = ref.strip().rpartition(":")
+    return (src or "anilist").lower(), rid
+
+
+def fetch_anilist(ids):
+    d = http_json(ANILIST, {"query": QUERY, "variables": {"ids": [int(i) for i in ids]}})
+    out = {}
+    for m in d["data"]["Page"]["media"]:
+        t, c = m.get("title") or {}, m.get("coverImage") or {}
+        out[str(m["id"])] = {
+            "orig": t.get("english") or t.get("romaji") or "", "format": FORMATS.get(m.get("format"), m.get("format") or ""),
+            "episodes": m.get("episodes"), "year": m.get("seasonYear"), "score": m.get("averageScore"),
+            "genres": (m.get("genres") or [])[:2], "cover": c.get("large"), "color": c.get("color"),
+            "where": [l["site"] for l in m.get("externalLinks") or [] if l.get("type") == "STREAMING"], "source": "AniList"}
+    return out
+
+
+def fetch_kitsu(ids):
+    q = urllib.parse.urlencode({"filter[id]": ",".join(ids), "include": "categories,streamingLinks.streamer", "page[limit]": "20"})
+    d = http_json(f"{KITSU}?{q}", accept="application/vnd.api+json")
+    inc = {(i["type"], i["id"]): i for i in d.get("included", [])}
+    out = {}
+    for m in d.get("data", []):
+        a, rel = m["attributes"], m["relationships"]
+        cats = [inc[("categories", x["id"])]["attributes"]["title"] for x in rel["categories"].get("data") or [] if ("categories", x["id"]) in inc]
+        where = []
+        for x in rel["streamingLinks"].get("data") or []:
+            link = inc.get(("streamingLinks", x["id"]))
+            sid = ((link or {}).get("relationships", {}).get("streamer", {}).get("data") or {}).get("id")
+            name = inc.get(("streamers", sid), {}).get("attributes", {}).get("siteName")
+            if name:
+                where.append(name)
+        titles = a.get("titles") or {}
+        score = a.get("averageRating")
+        out[m["id"]] = {
+            "orig": titles.get("en") or a.get("canonicalTitle") or "", "format": FORMATS.get(a.get("subtype"), a.get("subtype") or ""),
+            "episodes": a.get("episodeCount"), "year": (a.get("startDate") or "")[:4] or None,
+            "score": round(float(score)) if score else None, "genres": cats[:2],
+            "cover": (a.get("posterImage") or {}).get("large"), "color": None, "where": where, "source": "Kitsu"}
+    return out
+
+
+def fetch(refs):
+    """refs -> {ref: normalized media}. Missing ids are left out."""
+    groups = {}
+    for ref in refs:
+        src, rid = parse_ref(ref)
+        groups.setdefault(src, []).append((ref, rid))
+    out = {}
+    for src, items in groups.items():
+        fn = {"anilist": fetch_anilist, "kitsu": fetch_kitsu}.get(src)
+        if not fn:
+            raise SystemExit(f"error: unknown source '{src}' (use an AniList id or kitsu:<id>)")
+        try:
+            got = fn([rid for _, rid in items])
+        except urllib.error.HTTPError as err:
+            raise SystemExit(f"error: {src} returned HTTP {err.code}. Run `cards.py probe` and use ids from a source marked ok.")
+        except OSError as err:
+            raise SystemExit(f"error: cannot reach {src} ({err}). Run `cards.py probe`.")
+        for ref, rid in items:
+            if rid in got:
+                out[ref] = got[rid]
+    return out
+
+
+def probe() -> str:
+    checks = {
+        "anilist": lambda: http_json(ANILIST, {"query": "{Media(id:154587){id}}"}, timeout=12),
+        "kitsu": lambda: http_json(f"{KITSU}/46474", accept="application/vnd.api+json", timeout=12),
+    }
+    lines, use = [], None
+    for name, fn in checks.items():
+        try:
+            fn()
+            lines.append(f"{name}: ok")
+            use = use or name
+        except urllib.error.HTTPError as err:
+            lines.append(f"{name}: blocked (HTTP {err.code})")
+        except OSError as err:
+            lines.append(f"{name}: unreachable ({err.__class__.__name__})")
+    hint = {"anilist": "AniList ids", "kitsu": "kitsu:<id> ids (see references/kitsu.md)"}
+    lines.append(f"use: {use} — {hint[use]}" if use else "use: none — text cards from memory; mark score and episodes unverified")
+    return "\n".join(lines) + "\n"
 
 
 def poster(url):
     if not url:
         return ""
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA["User-Agent"]}), timeout=30) as r:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=30) as r:
             kind = r.headers.get_content_type() or "image/jpeg"
             return f"data:{kind};base64," + base64.b64encode(r.read()).decode()
     except OSError:
@@ -117,13 +213,13 @@ def directions(reading, dirs) -> str:
     parsed = []
     for d in dirs:
         label, name, basis, tags, *rest = [x.strip() for x in d.split("|")]
-        parsed.append((label, name, basis, [t.strip() for t in tags.split(",") if t.strip()], int(rest[0]) if rest and rest[0] else None))
+        parsed.append((label, name, basis, [t.strip() for t in tags.split(",") if t.strip()], rest[0] if rest and rest[0] else None))
     media = fetch([p[4] for p in parsed if p[4]]) if any(p[4] for p in parsed) else {}
     tiles = []
     for label, name, basis, tags, mid in parsed:
         m = media.get(mid, {})
-        color = (m.get("coverImage") or {}).get("color") or "#8b96ff"
-        src = poster((m.get("coverImage") or {}).get("large"))
+        color = m.get("color") or "#8b96ff"
+        src = poster(m.get("cover"))
         img = f'<img src="{src}" alt="">' if src else '<div class="ph"></div>'
         tiles.append(f'<div class="d" style="--c:{e(color)}">{img}<div><div><span class="L">{e(label)}</span> '
                      f'<span class="n">{e(name)}</span></div><div class="s">{e(basis)}</div>'
@@ -137,24 +233,23 @@ def picks(title, items, footer=True) -> str:
     parsed = []
     for it in items:
         label, mid, shown, why = [x.strip() for x in it.split("|", 3)]
-        parsed.append((label, int(mid), shown, why))
+        parsed.append((label, mid, shown, why))
     media = fetch([p[1] for p in parsed])
     cards = []
     for label, mid, shown, why in parsed:
         m = media.get(mid)
         if not m:
-            print(f"warning: AniList id {mid} not found, skipped", file=sys.stderr)
+            print(f"warning: id {mid} not found, skipped", file=sys.stderr)
             continue
-        cover = m.get("coverImage") or {}
-        color = cover.get("color") or "#8b96ff"
-        src = poster(cover.get("large"))
-        fmt = {"MOVIE": "영화"}.get(m.get("format"), m.get("format") or "")
+        color = m.get("color") or "#8b96ff"
+        src = poster(m.get("cover"))
+        fmt = m.get("format") or ""
         eps = f"{fmt} {m['episodes']}화" if m.get("episodes") and fmt != "영화" else fmt
-        where = " · ".join(dict.fromkeys(l["site"] for l in m.get("externalLinks") or [] if l.get("type") == "STREAMING")) or "AniList 참고"
-        orig = (m.get("title") or {}).get("english") or (m.get("title") or {}).get("romaji") or ""
-        meta = [x for x in [m.get("seasonYear"), eps, *(m.get("genres") or [])[:2]] if x]
+        where = " · ".join(dict.fromkeys(m.get("where") or [])) or f"{m['source']} 참고"
+        meta = [x for x in [m.get("year"), eps, *m.get("genres", [])] if x]
         img = f'<img src="{src}" alt="{e(shown)}">' if src else ""
-        score = f'<span class="sc">★{m["averageScore"]}</span>' if m.get("averageScore") else ""
+        orig = m.get("orig") or ""
+        score = f'<span class="sc">★{m["score"]}</span>' if m.get("score") else ""
         cards.append(f'<div class="card" style="--c:{e(color)}"><div class="pos"><span class="lab">{e(label)}</span>{score}{img}</div>'
                      f'<div class="bd"><div class="t">{e(shown)}</div><div class="o">{e(orig)}</div>'
                      f'<div class="m">{"".join(f"<span>{e(x)}</span>" for x in meta)}</div>'
@@ -167,16 +262,24 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--page", action="store_true", help="wrap as a full HTML document")
     ap.add_argument("--out", help="write to this file instead of stdout")
+    # Same options after the step name; SUPPRESS keeps a value given before it.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--page", action="store_true", default=argparse.SUPPRESS)
+    common.add_argument("--out", default=argparse.SUPPRESS)
     sub = ap.add_subparsers(dest="step", required=True)
-    sub.add_parser("taste")
-    d = sub.add_parser("directions")
+    sub.add_parser("probe", help="check which data source works here")
+    sub.add_parser("taste", parents=[common])
+    d = sub.add_parser("directions", parents=[common])
     d.add_argument("--reading", required=True, help="taste reading, one line")
-    d.add_argument("--dir", action="append", required=True, help="LABEL|name|basis|tag1,tag2|anilistId")
-    p = sub.add_parser("picks")
+    d.add_argument("--dir", action="append", required=True, help="LABEL|name|basis|tag1,tag2|id")
+    p = sub.add_parser("picks", parents=[common])
     p.add_argument("--title", required=True)
-    p.add_argument("--pick", action="append", required=True, help="LABEL|anilistId|display title|why")
+    p.add_argument("--pick", action="append", required=True, help="LABEL|id|display title|why")
     p.add_argument("--no-footer", action="store_true")
     a = ap.parse_args()
+    if a.step == "probe":
+        sys.stdout.write(probe())
+        return
     if a.step == "taste":
         body = taste()
     elif a.step == "directions":

@@ -9,7 +9,7 @@
 | 터미널 (Claude Code, Antigravity CLI, omp) | 컴포넌트를 띄울 수 없다. 글 카드만 쓴다. | 세 단계 모두 글 카드로 확인 |
 | Codex CLI (터미널) | `visualize` 플러그인이 있으면 컴포넌트를 고르지만 터미널에는 `visualize{...}` 줄이 그대로 찍힌다. 터미널에서는 글 카드를 쓴다. | 확인 |
 | Claude (웹·앱) | 인라인 시각화나 아티팩트로 `--page` 문서를 띄운다. | 미확인 |
-| Muse | 작업 공간에서 스크립트를 돌려 Artefact로 띄울 수 있으면 그렇게, 아니면 글 카드. | 미확인 |
+| Muse | 저장소를 clone해 `~/workspace/custom-skills/anime-recommend`에 두면 스킬로 잡힌다. `--page` 결과를 채팅 안에 띄울 수 있다. 작업 공간에서 AniList는 Cloudflare 403으로 막히므로 `probe` 결과대로 Kitsu를 쓴다. | 스킬 인식·컴포넌트 표시·AniList 403 확인 |
 | Pickle | 스킬 기능이 없다. 글 카드를 붙여 넣어 쓴다. | 앱 문구 기준 |
 
 띄울 수 있는지 모르겠으면 글 카드로 보낸다. 컴포넌트를 띄웠으면 같은 내용을 글로 반복하지 않는다.
